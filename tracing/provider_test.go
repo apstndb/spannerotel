@@ -61,10 +61,6 @@ func TestShutdownNilProvider(t *testing.T) {
 	}
 }
 
-func TestInstallOpenCensusBridgeDoesNotPanic(t *testing.T) {
-	InstallOpenCensusBridge()
-}
-
 func TestStdoutExporterThroughSpanRecorder(t *testing.T) {
 	t.Parallel()
 

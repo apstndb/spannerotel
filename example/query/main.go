@@ -38,7 +38,6 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	tracing.InstallOpenCensusBridge()
 
 	traceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

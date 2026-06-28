@@ -7,7 +7,6 @@ import (
 
 	texporter "github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/trace"
 	oteloc "go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/bridge/opencensus"
 	"go.opentelemetry.io/otel/exporters/stdout/stdouttrace"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
@@ -32,8 +31,6 @@ type Config struct {
 }
 
 // NewTracerProvider builds and registers a global TracerProvider.
-// InstallOpenCensusBridge must be called when using cloud.google.com/go/spanner,
-// which still emits OpenCensus spans.
 func NewTracerProvider(cfg Config) (*sdktrace.TracerProvider, error) {
 	exp, err := newExporter(cfg)
 	if err != nil {
@@ -60,11 +57,6 @@ func newExporter(cfg Config) (sdktrace.SpanExporter, error) {
 	default:
 		return nil, fmt.Errorf("unknown trace exporter: %q", cfg.Exporter)
 	}
-}
-
-// InstallOpenCensusBridge forwards OpenCensus spans from the Spanner client to OTel.
-func InstallOpenCensusBridge() {
-	opencensus.InstallTraceBridge()
 }
 
 // Shutdown flushes and stops the provider.
