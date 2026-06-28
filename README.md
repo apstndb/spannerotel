@@ -3,8 +3,8 @@
 OpenTelemetry helpers for [cloud.google.com/go/spanner](https://pkg.go.dev/cloud.google.com/go/spanner):
 
 - `interceptor/` — gRPC stream interceptor that decorates spans with query stats and GFE timing
-- `internal/plantotrace/` — PROFILE plan node spans
-- `tracing/` — TracerProvider setup for Cloud Trace or stdout export
+- `internal/plantotrace/` — PROFILE plan node spans (requires query plan in `ResultSetStats`)
+- `tracing/` — TracerProvider setup for Cloud Trace, OTLP/gRPC, or stderr JSON export
 
 Spanner v1.90+ emits traces via OpenTelemetry natively; an OpenCensus bridge is not required.
 
@@ -20,19 +20,31 @@ import (
 )
 
 tp, err := tracing.NewTracerProvider(tracing.Config{
-	Exporter:     tracing.ExporterStdout,
-	PrettyStdout: true,
+	Exporter:    tracing.ExporterOTLP,
+	ServiceName: "my-app",
+	OTLPEndpoint: "localhost:4317",
+	OTLPInsecure: true,
 })
 if err != nil {
 	// handle error
 }
 defer tracing.Shutdown(ctx, tp)
 
-client, err := spanner.NewClientWithConfig(ctx, database, spanner.ClientConfig{
-	// ...
-}, option.WithGRPCDialOption(grpc.WithChainStreamInterceptor(
-	interceptor.StreamInterceptor(interceptor.WithDefaultDecorators()),
-)))
+client, err := spanner.NewClientWithConfig(ctx, database, spanner.ClientConfig{},
+	option.WithGRPCDialOption(grpc.WithChainStreamInterceptor(
+		interceptor.StreamInterceptor(interceptor.WithDefaultDecorators()),
+	)),
+)
 ```
 
-See `example/query` for a runnable PROFILE query with stdout tracing.
+### Exporters
+
+| `Exporter` | Use case |
+|---|---|
+| `ExporterCloudTrace` | Google Cloud Trace (`CloudTraceProject` required) |
+| `ExporterOTLP` | Local collector, Jaeger, Grafana Tempo, etc. (`OTLPEndpoint`, optional `OTLPInsecure`) |
+| `ExporterStdout` | Pretty JSON to stderr (`StdoutWriter`, `PrettyStdout`) |
+
+Plan node spans from `plantotrace` appear only when the Spanner client returns a PROFILE query plan in stats.
+
+See `example/query` for a PROFILE query with stderr tracing.
