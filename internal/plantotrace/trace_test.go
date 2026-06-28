@@ -36,7 +36,10 @@ func TestSpanCreatesPlanNodeChildren(t *testing.T) {
 		},
 	}
 
-	Span(context.Background(), stats)
+	ctx, span := tp.Tracer("test").Start(context.Background(), "query")
+	defer span.End()
+
+	Span(ctx, stats)
 
 	if len(sr.Ended()) < 2 {
 		t.Fatalf("ended spans = %d, want at least 2 plan spans", len(sr.Ended()))

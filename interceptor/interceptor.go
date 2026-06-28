@@ -152,8 +152,10 @@ func gfeServerTimingSpanDecorator(ctx context.Context, span trace.Span, header m
 		return
 	}
 	for _, rawServerTiming := range header.Get("server-timing") {
-		if st := parseServerTiming(rawServerTiming); st.Name == gfeServerTimingName {
-			span.SetAttributes(attribute.Int("gfe-server-timing", st.DurationMs))
+		for _, part := range strings.Split(rawServerTiming, ",") {
+			if st := parseServerTiming(strings.TrimSpace(part)); st.Name == gfeServerTimingName {
+				span.SetAttributes(attribute.Int("gfe-server-timing", st.DurationMs))
+			}
 		}
 	}
 }

@@ -65,6 +65,9 @@ func encloseIfNotEmpty(open, input, close string) string {
 }
 
 func Span(ctx context.Context, stats *sppb.ResultSetStats) {
+	if !trace.SpanFromContext(ctx).IsRecording() {
+		return
+	}
 	plan := stats.GetQueryPlan()
 	if plan == nil || len(plan.GetPlanNodes()) == 0 {
 		return
