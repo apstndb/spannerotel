@@ -7,12 +7,11 @@ import (
 	"strings"
 
 	plantotrace "github.com/apstndb/spannerotel/internal/plantotrace"
-	"google.golang.org/grpc/metadata"
-
+	sppb "cloud.google.com/go/spanner/apiv1/spannerpb"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
-	"google.golang.org/genproto/googleapis/spanner/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 )
 
 type interceptorOption struct {
@@ -41,61 +40,72 @@ func WithHeaderSpanDecorators(decorators ...HeaderSpanDecorator) Option {
 	}
 }
 
-func StreamInterceptor(opts ...Option) func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+func StreamInterceptor(opts ...Option) grpc.StreamClientInterceptor {
 	var o interceptorOption
 	for _, option := range opts {
 		option(&o)
 	}
-	return func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
-		stream, err := streamer(ctx, desc, cc, method, opts...)
-		return &ClientStream{stream, ctx, method, desc, o.statsSpanDecorators, o.headerSpanDecorators}, err
+	return func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, callOpts ...grpc.CallOption) (grpc.ClientStream, error) {
+		stream, err := streamer(ctx, desc, cc, method, callOpts...)
+		if err != nil {
+			return nil, err
+		}
+		return &clientStream{
+			ClientStream:         stream,
+			statsSpanDecorators:  o.statsSpanDecorators,
+			headerSpanDecorators: o.headerSpanDecorators,
+		}, nil
 	}
 }
 
-type ClientStream struct {
+type clientStream struct {
 	grpc.ClientStream
-	ctx                  context.Context
-	method               string
-	desc                 *grpc.StreamDesc
 	statsSpanDecorators  []StatsSpanDecorator
 	headerSpanDecorators []HeaderSpanDecorator
+	headerProcessed      bool
 }
 
-func (l *ClientStream) RecvMsg(m interface{}) error {
-	err := l.ClientStream.RecvMsg(m)
+func (s *clientStream) RecvMsg(m any) error {
+	err := s.ClientStream.RecvMsg(m)
 	if err != nil && err != io.EOF {
 		return err
 	}
 
-	ctx := l.ClientStream.Context()
+	ctx := s.ClientStream.Context()
 	sp := trace.SpanFromContext(ctx)
-	var stats *spanner.ResultSetStats
-	switch m := m.(type) {
-	case *spanner.PartialResultSet:
-		stats = m.GetStats()
-	case *spanner.ResultSet:
-		stats = m.GetStats()
-	}
-	if stats != nil {
-		for _, dec := range l.statsSpanDecorators {
-			dec(ctx, sp, stats)
+	if err == nil {
+		if stats := statsFromMessage(m); stats != nil {
+			for _, dec := range s.statsSpanDecorators {
+				dec(ctx, sp, stats)
+			}
+			plantotrace.Span(ctx, stats)
 		}
-		plantotrace.Span(ctx, stats)
 	}
 
-	// don't override RecvMsg err
-	if md, err := l.ClientStream.Header(); err == nil {
-		// if md, _ := l.ClientStream.Header(); md.Len() > 0 {
-		for _, dec := range l.headerSpanDecorators {
-			dec(ctx, sp, md)
+	if !s.headerProcessed {
+		if md, hdrErr := s.ClientStream.Header(); hdrErr == nil {
+			for _, dec := range s.headerSpanDecorators {
+				dec(ctx, sp, md)
+			}
+			s.headerProcessed = true
 		}
 	}
-	// }
 
 	return err
 }
 
-type StatsSpanDecorator func(ctx context.Context, span trace.Span, stats *spanner.ResultSetStats)
+func statsFromMessage(m any) *sppb.ResultSetStats {
+	switch msg := m.(type) {
+	case *sppb.PartialResultSet:
+		return msg.GetStats()
+	case *sppb.ResultSet:
+		return msg.GetStats()
+	default:
+		return nil
+	}
+}
+
+type StatsSpanDecorator func(ctx context.Context, span trace.Span, stats *sppb.ResultSetStats)
 type HeaderSpanDecorator func(ctx context.Context, span trace.Span, header metadata.MD)
 
 type serverTiming struct {
@@ -108,24 +118,24 @@ func split2(s, sep string) (head, rest string) {
 	ss := strings.SplitN(s, sep, 2)
 	if len(ss) > 1 {
 		return ss[0], ss[1]
-	} else {
-		return ss[0], ""
 	}
+	return ss[0], ""
 }
 
 func parseServerTiming(raw string) serverTiming {
 	var duration int
 	name, rest := split2(raw, ";")
+	name = strings.TrimSpace(name)
 	extra := make(map[string]string)
 	for _, v := range strings.Split(rest, ";") {
 		key, value := split2(strings.TrimSpace(v), "=")
-		if strings.ToLower(key) == "dur" {
-			if d, err := strconv.Atoi(value); err != nil {
-				continue
-			} else {
+		if strings.EqualFold(key, "dur") {
+			if d, err := strconv.Atoi(value); err == nil {
 				duration = d
 			}
-		} else {
+			continue
+		}
+		if key != "" {
 			extra[key] = value
 		}
 	}
@@ -139,16 +149,40 @@ func parseServerTiming(raw string) serverTiming {
 const gfeServerTimingName = "gfet4t7"
 
 func gfeServerTimingSpanDecorator(ctx context.Context, span trace.Span, header metadata.MD) {
+	if !span.IsRecording() {
+		return
+	}
 	for _, rawServerTiming := range header.Get("server-timing") {
-		if serverTiming := parseServerTiming(rawServerTiming); serverTiming.Name == gfeServerTimingName {
-			span.SetAttributes(attribute.Int("gfe-server-timing", serverTiming.DurationMs))
+		for _, part := range strings.Split(rawServerTiming, ",") {
+			if st := parseServerTiming(strings.TrimSpace(part)); st.Name == gfeServerTimingName {
+				span.SetAttributes(attribute.Int("gfe-server-timing", st.DurationMs))
+			}
 		}
 	}
 }
-func queryTextSpanDecorator(ctx context.Context, span trace.Span, stats *spanner.ResultSetStats) {
-	span.SetAttributes(attribute.String("query_text", stats.GetQueryStats().GetFields()["query_text"].GetStringValue()))
+
+func queryTextSpanDecorator(ctx context.Context, span trace.Span, stats *sppb.ResultSetStats) {
+	if !span.IsRecording() {
+		return
+	}
+	qs := stats.GetQueryStats()
+	if qs == nil {
+		return
+	}
+	if v := qs.GetFields()["query_text"]; v != nil {
+		span.SetAttributes(attribute.String("query_text", v.GetStringValue()))
+	}
 }
 
-func elapsedTimeSpanDecorator(ctx context.Context, span trace.Span, stats *spanner.ResultSetStats) {
-	span.SetAttributes(attribute.String("elapsed_time", stats.GetQueryStats().GetFields()["elapsed_time"].GetStringValue()))
+func elapsedTimeSpanDecorator(ctx context.Context, span trace.Span, stats *sppb.ResultSetStats) {
+	if !span.IsRecording() {
+		return
+	}
+	qs := stats.GetQueryStats()
+	if qs == nil {
+		return
+	}
+	if v := qs.GetFields()["elapsed_time"]; v != nil {
+		span.SetAttributes(attribute.String("elapsed_time", v.GetStringValue()))
+	}
 }
