@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 
 	texporter "github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/trace"
 	oteloc "go.opentelemetry.io/otel"
@@ -44,7 +45,11 @@ func NewTracerProvider(cfg Config) (*sdktrace.TracerProvider, error) {
 func newExporter(cfg Config) (sdktrace.SpanExporter, error) {
 	switch cfg.Exporter {
 	case ExporterStdout:
-		opts := []stdouttrace.Option{stdouttrace.WithWriter(cfg.StdoutWriter)}
+		w := cfg.StdoutWriter
+		if w == nil {
+			w = os.Stderr
+		}
+		opts := []stdouttrace.Option{stdouttrace.WithWriter(w)}
 		if cfg.PrettyStdout {
 			opts = append(opts, stdouttrace.WithPrettyPrint())
 		}

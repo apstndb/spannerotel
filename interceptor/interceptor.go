@@ -62,6 +62,7 @@ type clientStream struct {
 	grpc.ClientStream
 	statsSpanDecorators  []StatsSpanDecorator
 	headerSpanDecorators []HeaderSpanDecorator
+	headerProcessed      bool
 }
 
 func (s *clientStream) RecvMsg(m any) error {
@@ -72,16 +73,21 @@ func (s *clientStream) RecvMsg(m any) error {
 
 	ctx := s.ClientStream.Context()
 	sp := trace.SpanFromContext(ctx)
-	if stats := statsFromMessage(m); stats != nil {
-		for _, dec := range s.statsSpanDecorators {
-			dec(ctx, sp, stats)
+	if err == nil {
+		if stats := statsFromMessage(m); stats != nil {
+			for _, dec := range s.statsSpanDecorators {
+				dec(ctx, sp, stats)
+			}
+			plantotrace.Span(ctx, stats)
 		}
-		plantotrace.Span(ctx, stats)
 	}
 
-	if md, hdrErr := s.ClientStream.Header(); hdrErr == nil {
-		for _, dec := range s.headerSpanDecorators {
-			dec(ctx, sp, md)
+	if !s.headerProcessed {
+		if md, hdrErr := s.ClientStream.Header(); hdrErr == nil {
+			for _, dec := range s.headerSpanDecorators {
+				dec(ctx, sp, md)
+			}
+			s.headerProcessed = true
 		}
 	}
 

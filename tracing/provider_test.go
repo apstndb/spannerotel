@@ -44,6 +44,21 @@ func TestNewTracerProviderStdout(t *testing.T) {
 	}
 }
 
+func TestNewTracerProviderStdoutDefaultsToStderr(t *testing.T) {
+	tp, err := NewTracerProvider(Config{
+		Exporter:     ExporterStdout,
+		PrettyStdout: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = Shutdown(ctx, tp)
+	})
+}
+
 func TestNewTracerProviderCloudTraceRequiresProject(t *testing.T) {
 	t.Parallel()
 

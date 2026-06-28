@@ -115,15 +115,27 @@ func processNode(ctx context.Context, planNodes []*sppb.PlanNode, planNode *sppb
 
 	span.SetAttributes(attribute.Int("index", int(planNode.GetIndex())))
 	for _, childLink := range planNode.GetChildLinks() {
-		childNode := planNodes[childLink.GetChildIndex()]
+		childNode := planNodeAt(planNodes, childLink.GetChildIndex())
+		if childNode == nil {
+			continue
+		}
 		if childNode.GetDisplayName() == "Function" && (strings.HasSuffix(childLink.GetType(), "Condition") || childLink.GetType() == "Split Range") {
 			span.SetAttributes(attribute.String(childLink.GetType(), childNode.GetShortRepresentation().GetDescription()))
 		}
 	}
 
 	for _, childLink := range planNode.GetChildLinks() {
-		processNode(ctx, planNodes, planNodes[childLink.GetChildIndex()], childLink, parentStart, parentEnd)
+		if childNode := planNodeAt(planNodes, childLink.GetChildIndex()); childNode != nil {
+			processNode(ctx, planNodes, childNode, childLink, parentStart, parentEnd)
+		}
 	}
+}
+
+func planNodeAt(planNodes []*sppb.PlanNode, idx int32) *sppb.PlanNode {
+	if idx < 0 || int(idx) >= len(planNodes) {
+		return nil
+	}
+	return planNodes[idx]
 }
 
 func isVisible(planNode *sppb.PlanNode) bool {
