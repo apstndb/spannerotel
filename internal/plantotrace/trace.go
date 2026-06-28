@@ -10,15 +10,15 @@ import (
 	"strings"
 	"time"
 
+	sppb "cloud.google.com/go/spanner/apiv1/spannerpb"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
-	"google.golang.org/genproto/googleapis/spanner/v1"
 )
 
 const name = "spannerspan"
 
-func nodeTitle(node *spanner.PlanNode) string {
+func nodeTitle(node *sppb.PlanNode) string {
 	metadataFields := node.GetMetadata().GetFields()
 
 	operator := joinIfNotEmpty(" ",
@@ -31,11 +31,7 @@ func nodeTitle(node *spanner.PlanNode) string {
 	fields := make([]string, 0)
 	for k, v := range metadataFields {
 		switch k {
-		case "call_type", "iterator_type": // Skip because it is displayed in node title
-			continue
-		case "scan_type": // Skip because it is combined with scan_target
-			continue
-		case "subquery_cluster_node": // Skip because it is useless
+		case "call_type", "iterator_type", "scan_type", "subquery_cluster_node":
 			continue
 		case "scan_target":
 			fields = append(fields, fmt.Sprintf("%s: %s",
@@ -68,13 +64,15 @@ func encloseIfNotEmpty(open, input, close string) string {
 	return open + input + close
 }
 
-func Span(ctx context.Context, stats *spanner.ResultSetStats) {
-	if stats.GetQueryPlan() != nil {
-		processNode(ctx, stats.GetQueryPlan().GetPlanNodes(), stats.GetQueryPlan().GetPlanNodes()[0], nil, time.Time{}, time.Time{})
+func Span(ctx context.Context, stats *sppb.ResultSetStats) {
+	plan := stats.GetQueryPlan()
+	if plan == nil || len(plan.GetPlanNodes()) == 0 {
+		return
 	}
+	processNode(ctx, plan.GetPlanNodes(), plan.GetPlanNodes()[0], nil, time.Time{}, time.Time{})
 }
 
-func maxVisible(planNodes []*spanner.PlanNode) int {
+func maxVisible(planNodes []*sppb.PlanNode) int {
 	for i := len(planNodes) - 1; i >= 0; i-- {
 		if isVisible(planNodes[i]) {
 			return i
@@ -83,51 +81,53 @@ func maxVisible(planNodes []*spanner.PlanNode) int {
 	return 0
 }
 
-func processNode(ctx context.Context, planNodes []*spanner.PlanNode, planNode *spanner.PlanNode, link *spanner.PlanNode_ChildLink, parentStart, parentEnd time.Time) {
-	executionSummary, ok := planNode.GetExecutionStats().AsMap()["execution_summary"].(map[string]interface{})
+func processNode(ctx context.Context, planNodes []*sppb.PlanNode, planNode *sppb.PlanNode, link *sppb.PlanNode_ChildLink, parentStart, parentEnd time.Time) {
+	executionSummary, ok := planNode.GetExecutionStats().AsMap()["execution_summary"].(map[string]any)
 	if ok {
-		sStart, _ := executionSummary["execution_start_timestamp"].(string)
-		executionStartTimestamp, _ := parseUnixWithFraction(sStart)
-		if !executionStartTimestamp.IsZero() {
-			parentStart = executionStartTimestamp
+		if sStart, _ := executionSummary["execution_start_timestamp"].(string); sStart != "" {
+			if executionStartTimestamp, err := parseUnixWithFraction(sStart); err == nil && !executionStartTimestamp.IsZero() {
+				parentStart = executionStartTimestamp
+			}
 		}
-		sEnd, _ := executionSummary["execution_end_timestamp"].(string)
-		executionEndTimestamp, _ := parseUnixWithFraction(sEnd)
-		if !executionEndTimestamp.IsZero() {
-			parentEnd = executionEndTimestamp
+		if sEnd, _ := executionSummary["execution_end_timestamp"].(string); sEnd != "" {
+			if executionEndTimestamp, err := parseUnixWithFraction(sEnd); err == nil && !executionEndTimestamp.IsZero() {
+				parentEnd = executionEndTimestamp
+			}
 		}
 
 		if os.Getenv("DEBUG") != "" {
 			b, _ := planNode.GetExecutionStats().MarshalJSON()
-			fmt.Println(planNode.Index, executionStartTimestamp, executionEndTimestamp, string(b))
+			fmt.Println(planNode.Index, parentStart, parentEnd, string(b))
 		}
 	}
 
-	if isVisible(planNode) {
-		var span trace.Span
-		var linkLabel string
-		if t := link.GetType(); t != "" {
-			linkLabel = fmt.Sprintf("[%s] ", t)
-		}
-		ctx, span = otel.Tracer(name).Start(ctx, fmt.Sprintf("%0*d: %s%s", len(fmt.Sprint(maxVisible(planNodes))), planNode.GetIndex(), linkLabel, nodeTitle(planNode)), trace.WithTimestamp(parentStart))
-		defer span.End(trace.WithTimestamp(parentEnd))
+	if !isVisible(planNode) {
+		return
+	}
 
-		span.SetAttributes(attribute.Int("index", int(planNode.GetIndex())))
-		for _, childLink := range planNode.GetChildLinks() {
-			childNode := planNodes[childLink.GetChildIndex()]
-			if childNode.GetDisplayName() == "Function" && (strings.HasSuffix(childLink.GetType(), "Condition") || childLink.GetType() == "Split Range") {
-				span.SetAttributes(attribute.String(childLink.GetType(), childNode.GetShortRepresentation().GetDescription()))
-			}
-		}
+	var span trace.Span
+	var linkLabel string
+	if t := link.GetType(); t != "" {
+		linkLabel = fmt.Sprintf("[%s] ", t)
+	}
+	ctx, span = otel.Tracer(name).Start(ctx, fmt.Sprintf("%0*d: %s%s", len(fmt.Sprint(maxVisible(planNodes))), planNode.GetIndex(), linkLabel, nodeTitle(planNode)), trace.WithTimestamp(parentStart))
+	defer span.End(trace.WithTimestamp(parentEnd))
 
-		for _, childLink := range planNode.GetChildLinks() {
-			processNode(ctx, planNodes, planNodes[childLink.GetChildIndex()], childLink, parentStart, parentEnd)
+	span.SetAttributes(attribute.Int("index", int(planNode.GetIndex())))
+	for _, childLink := range planNode.GetChildLinks() {
+		childNode := planNodes[childLink.GetChildIndex()]
+		if childNode.GetDisplayName() == "Function" && (strings.HasSuffix(childLink.GetType(), "Condition") || childLink.GetType() == "Split Range") {
+			span.SetAttributes(attribute.String(childLink.GetType(), childNode.GetShortRepresentation().GetDescription()))
 		}
+	}
+
+	for _, childLink := range planNode.GetChildLinks() {
+		processNode(ctx, planNodes, planNodes[childLink.GetChildIndex()], childLink, parentStart, parentEnd)
 	}
 }
 
-func isVisible(planNode *spanner.PlanNode) bool {
-	return planNode.GetKind() == spanner.PlanNode_RELATIONAL || strings.HasSuffix(planNode.GetDisplayName(), "Subquery")
+func isVisible(planNode *sppb.PlanNode) bool {
+	return planNode.GetKind() == sppb.PlanNode_RELATIONAL || strings.HasSuffix(planNode.GetDisplayName(), "Subquery")
 }
 
 func parseUnixWithFraction(s string) (time.Time, error) {
