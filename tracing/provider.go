@@ -32,12 +32,13 @@ type Config struct {
 }
 
 // NewTracerProvider builds and registers a global TracerProvider.
-func NewTracerProvider(cfg Config) (*sdktrace.TracerProvider, error) {
+func NewTracerProvider(cfg Config, opts ...sdktrace.TracerProviderOption) (*sdktrace.TracerProvider, error) {
 	exp, err := newExporter(cfg)
 	if err != nil {
 		return nil, err
 	}
-	tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp))
+	tpOpts := append([]sdktrace.TracerProviderOption{sdktrace.WithBatcher(exp)}, opts...)
+	tp := sdktrace.NewTracerProvider(tpOpts...)
 	otel.SetTracerProvider(tp)
 	return tp, nil
 }

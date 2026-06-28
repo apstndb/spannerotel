@@ -125,6 +125,7 @@ func split2(s, sep string) (head, rest string) {
 func parseServerTiming(raw string) serverTiming {
 	var duration int
 	name, rest := split2(raw, ";")
+	name = strings.TrimSpace(name)
 	extra := make(map[string]string)
 	for _, v := range strings.Split(rest, ";") {
 		key, value := split2(strings.TrimSpace(v), "=")

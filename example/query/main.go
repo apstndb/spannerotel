@@ -54,12 +54,7 @@ func run(ctx context.Context) error {
 		os.Getenv("CLOUDSDK_SPANNER_INSTANCE"),
 		os.Getenv("DATABASE_ID"),
 	)
-	client, err := spanner.NewClientWithConfig(traceCtx, databaseStr, spanner.ClientConfig{
-		SessionPoolConfig: spanner.SessionPoolConfig{
-			MaxOpened: 1,
-			MinOpened: 1,
-		},
-	}, option.WithGRPCDialOption(grpc.WithChainStreamInterceptor(
+	client, err := spanner.NewClientWithConfig(traceCtx, databaseStr, spanner.ClientConfig{}, option.WithGRPCDialOption(grpc.WithChainStreamInterceptor(
 		interceptor.StreamInterceptor(interceptor.WithDefaultDecorators()),
 	)))
 	if err != nil {
