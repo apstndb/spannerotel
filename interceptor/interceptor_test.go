@@ -6,19 +6,19 @@ import (
 	"testing"
 
 	sppb "cloud.google.com/go/spanner/apiv1/spannerpb"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
 type fakeClientStream struct {
 	ctx context.Context
-	msg   any
-	err   error
-	md    metadata.MD
+	msg any
+	err error
+	md  metadata.MD
 }
 
 func (f *fakeClientStream) Header() (metadata.MD, error) { return f.md, nil }
@@ -32,57 +32,77 @@ func (f *fakeClientStream) RecvMsg(m any) error {
 	}
 	if src, ok := f.msg.(*sppb.PartialResultSet); ok {
 		if dst, ok := m.(*sppb.PartialResultSet); ok {
-			*dst = *src
+			dst.Stats = src.GetStats()
 		}
 	}
 	return nil
 }
 
 func TestRecvMsgDecoratesStatsAndHeaders(t *testing.T) {
-	sr := tracetest.NewSpanRecorder()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
-	otel.SetTracerProvider(tp)
-	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
-
-	ctx, span := tp.Tracer("test").Start(context.Background(), "query")
-	defer span.End()
-
 	stats := &sppb.ResultSetStats{
 		QueryStats: &structpb.Struct{Fields: map[string]*structpb.Value{
 			"query_text":   structpb.NewStringValue("SELECT 1"),
 			"elapsed_time": structpb.NewStringValue("1 msec"),
 		}},
 	}
-	stream := &clientStream{
-		ClientStream: &fakeClientStream{
-			ctx: ctx,
-			msg: &sppb.PartialResultSet{Stats: stats},
-			md:  metadata.Pairs("server-timing", `gfet4t7;dur=12`),
-		},
-		statsSpanDecorators:  []StatsSpanDecorator{queryTextSpanDecorator, elapsedTimeSpanDecorator},
-		headerSpanDecorators: []HeaderSpanDecorator{gfeServerTimingSpanDecorator},
-	}
-
-	var msg sppb.PartialResultSet
-	if err := stream.RecvMsg(&msg); err != nil {
-		t.Fatal(err)
-	}
-
-	span.End()
-	spans := sr.Ended()
-	if len(spans) != 1 {
-		t.Fatalf("ended spans = %d, want 1", len(spans))
-	}
-	got := spans[0].Attributes()
 	want := []attribute.KeyValue{
-		attribute.String("query_text", "SELECT 1"),
 		attribute.String("elapsed_time", "1 msec"),
 		attribute.Int("gfe-server-timing", 12),
 	}
-	for _, attr := range want {
-		if !containsAttr(got, attr) {
-			t.Fatalf("missing attribute %v in %v", attr, got)
-		}
+	for _, tc := range []struct {
+		name          string
+		opts          []Option
+		wantQueryText bool
+	}{
+		{"defaults", []Option{WithDefaultDecorators()}, false},
+		{"query text opt-in", []Option{WithDefaultDecorators(), WithQueryText()}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sr := tracetest.NewSpanRecorder()
+			tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+			t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+
+			ctx, span := tp.Tracer("test").Start(context.Background(), "query")
+			defer span.End()
+			intercept := StreamInterceptor(tc.opts...)
+			stream, err := intercept(ctx, &grpc.StreamDesc{ServerStreams: true}, nil, "/test/Execute",
+				func(ctx context.Context, _ *grpc.StreamDesc, _ *grpc.ClientConn, _ string, _ ...grpc.CallOption) (grpc.ClientStream, error) {
+					return &fakeClientStream{
+						ctx: ctx,
+						msg: &sppb.PartialResultSet{Stats: stats},
+						md:  metadata.Pairs("server-timing", `gfet4t7;dur=12`),
+					}, nil
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := stream.RecvMsg(&sppb.PartialResultSet{}); err != nil {
+				t.Fatal(err)
+			}
+			span.End()
+			spans := sr.Ended()
+			if len(spans) != 1 {
+				t.Fatalf("ended spans = %d, want 1", len(spans))
+			}
+			got := spans[0].Attributes()
+			for _, attr := range want {
+				if !containsAttr(got, attr) {
+					t.Fatalf("missing attribute %v in %v", attr, got)
+				}
+			}
+			hasQueryText := false
+			for _, attr := range got {
+				if attr.Key == "query_text" {
+					hasQueryText = true
+					if attr.Value.AsString() != "SELECT 1" {
+						t.Errorf("query_text = %q, want SELECT 1", attr.Value.AsString())
+					}
+				}
+			}
+			if hasQueryText != tc.wantQueryText {
+				t.Errorf("query_text present = %t, want %t", hasQueryText, tc.wantQueryText)
+			}
+		})
 	}
 }
 

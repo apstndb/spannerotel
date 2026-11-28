@@ -37,6 +37,11 @@ client, err := spanner.NewClientWithConfig(ctx, database, spanner.ClientConfig{}
 )
 ```
 
+`WithDefaultDecorators()` records elapsed time and GFE timing. To retain the
+`query_text` span attribute from earlier versions, also pass
+`interceptor.WithQueryText()` to `StreamInterceptor`. This option records raw
+SQL, which can contain sensitive literals, comments, and identifiers.
+
 ### Exporters
 
 | `Exporter` | Use case |

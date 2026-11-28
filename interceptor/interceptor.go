@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	plantotrace "github.com/apstndb/spannerotel/internal/plantotrace"
 	sppb "cloud.google.com/go/spanner/apiv1/spannerpb"
+	plantotrace "github.com/apstndb/spannerotel/internal/plantotrace"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
@@ -21,11 +21,18 @@ type interceptorOption struct {
 
 type Option func(*interceptorOption)
 
+// WithDefaultDecorators records elapsed time and GFE timing.
 func WithDefaultDecorators() Option {
 	return func(option *interceptorOption) {
-		WithStatsSpanDecorators(queryTextSpanDecorator, elapsedTimeSpanDecorator)(option)
+		WithStatsSpanDecorators(elapsedTimeSpanDecorator)(option)
 		WithHeaderSpanDecorators(gfeServerTimingSpanDecorator)(option)
 	}
+}
+
+// WithQueryText records raw query text from Spanner query stats as a span attribute.
+// SQL text can include sensitive literals, comments, and identifiers.
+func WithQueryText() Option {
+	return WithStatsSpanDecorators(queryTextSpanDecorator)
 }
 
 func WithStatsSpanDecorators(decorators ...StatsSpanDecorator) Option {
